@@ -458,6 +458,49 @@ func TestIPNSDocumentFetchGetsIndependentTimeout(t *testing.T) {
 	f.poll()
 }
 
+// TestIPNSDeadlineWithRecord: a lookup whose deadline expires after the record
+// arrived still advances the follower, and does not weaken the replay floor. An
+// incomplete lookup is the case most likely to return an older record, so the
+// refusal matters as much as the adoption.
+func TestIPNSDeadlineWithRecord(t *testing.T) {
+	w := newIPNSWriter(t)
+	f := ipnsFollower(t, w, func(c *follow.Config) {
+		c.Routing = deadlineRouting{w.routing}
+	})
+	f.serveHTTP(nil)
+
+	w.ingestSlot(100, 1)
+	w.publish(t, w.heads.Doc())
+	old := w.record(t)
+	f.poll()
+	w.ingestSlot(120, 2)
+	w.publish(t, w.heads.Doc())
+	f.poll()
+	if got := followerSyncedTo(t, f); got != 120 {
+		t.Fatalf("the follower adopted synced_to %d, want 120", got)
+	}
+
+	w.replay(old)
+	if err := f.pollErr(); err == nil || !strings.Contains(err.Error(), "below the accepted floor") {
+		t.Fatalf("poll of a replayed record = %v, want the sequence floor to refuse it", err)
+	}
+	if got := followerSyncedTo(t, f); got != 120 {
+		t.Errorf("the follower's synced_to = %d after a replay, want it to stay at 120", got)
+	}
+}
+
+// deadlineRouting returns each record alongside context.DeadlineExceeded, as
+// IpfsDHT.GetValue does when its query outlives the caller's deadline.
+type deadlineRouting struct{ *memRouting }
+
+func (r deadlineRouting) GetValue(ctx context.Context, k string, opts ...routing.Option) ([]byte, error) {
+	v, err := r.memRouting.GetValue(ctx, k, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return v, context.DeadlineExceeded
+}
+
 // memRouting is a routing.ValueStore that is a map. See the file comment.
 type memRouting struct {
 	mu sync.Mutex

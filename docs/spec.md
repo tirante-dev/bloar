@@ -832,7 +832,9 @@ take the freshest document that passes signature verification, subject to
 the no-regression rule (11.3). IPNS provides authenticity, not freshness: a
 withheld-update attack can serve a stale-but-valid record within its
 lifetime, which is exactly what no-regression plus dual-channel resolution
-mitigates.
+mitigates. For the same reason a follower MAY use the best validated record a
+lookup had received when its deadline expired; an incomplete lookup can return
+an older record, never an unauthenticated one.
 
 ## 9. Pinning and GC
 

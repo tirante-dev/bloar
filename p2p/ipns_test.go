@@ -451,6 +451,67 @@ func TestPublisherRetriesAfterFailure(t *testing.T) {
 	}
 }
 
+// TestResolvePartialLookup covers a value store that returns a record and an
+// error together, which is what IpfsDHT.GetValue does when its context ends
+// after a record arrived but before the query terminated.
+func TestResolvePartialLookup(t *testing.T) {
+	h := newTestHost(t)
+	vs := newMemRouting()
+	pub := newTestPublisher(t, h, memBlocks(), vs, memKV(t))
+	docCid, seq, err := pub.Publish(t.Context(), []byte("a document found before the lookup terminated"))
+	if err != nil {
+		t.Fatalf("publishing: %v", err)
+	}
+	record, err := vs.GetValue(t.Context(), string(pub.Name().RoutingKey()))
+	if err != nil {
+		t.Fatalf("reading the published record: %v", err)
+	}
+
+	for _, tc := range []struct {
+		name    string
+		raw     []byte
+		err     error
+		wantErr error
+		wantOK  bool
+	}{
+		{name: "deadline with record", raw: record, err: context.DeadlineExceeded, wantOK: true},
+		{name: "deadline without record", err: context.DeadlineExceeded, wantErr: context.DeadlineExceeded},
+		{name: "cancelled with record", raw: record, err: context.Canceled, wantErr: context.Canceled},
+		{name: "failure with record", raw: record, err: routing.ErrNotFound, wantErr: routing.ErrNotFound},
+		{name: "deadline with undecodable record", raw: []byte("not a record"), err: context.DeadlineExceeded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, gotSeq, err := p2p.Resolve(t.Context(), &partialRouting{memRouting: vs, raw: tc.raw, err: tc.err}, pub.Name())
+			if tc.wantOK {
+				if err != nil {
+					t.Fatalf("Resolve: %v", err)
+				}
+				if got != docCid || gotSeq != seq {
+					t.Fatalf("resolved (%s, %d), want (%s, %d)", got, gotSeq, docCid, seq)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("Resolve returned %s, want an error", got)
+			}
+			if tc.wantErr != nil && !errors.Is(err, tc.wantErr) {
+				t.Fatalf("Resolve error = %v, want %v", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+// partialRouting returns a fixed record and error from every GetValue.
+type partialRouting struct {
+	*memRouting
+	raw []byte
+	err error
+}
+
+func (r *partialRouting) GetValue(context.Context, string, ...routing.Option) ([]byte, error) {
+	return r.raw, r.err
+}
+
 // flakyRouting fails the first n PutValues, like a DHT with no peers yet.
 type flakyRouting struct {
 	*memRouting

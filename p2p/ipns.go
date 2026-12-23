@@ -554,9 +554,17 @@ func NewDocumentBlock(doc []byte) (blocks.Block, error) {
 
 // Resolve reads name's IPNS record from vs and returns the CID it names and its
 // sequence. It is the follower's half of spec 8.1.
+//
+// A DHT lookup that has already received the record can still run out its
+// caller's deadline waiting for the rest of the query to terminate.
+// IpfsDHT.GetValue then returns the best record it validated alongside
+// context.DeadlineExceeded, and that record is used: it passes the same
+// DecodeRecord check, and the follower's sequence and freshness floors still
+// decide whether it may be adopted. A cancelled lookup is a caller that no
+// longer wants an answer, so it stays an error.
 func Resolve(ctx context.Context, vs routing.ValueStore, name ipns.Name) (cid.Cid, uint64, error) {
 	raw, err := vs.GetValue(ctx, string(name.RoutingKey()))
-	if err != nil {
+	if err != nil && (len(raw) == 0 || !errors.Is(err, context.DeadlineExceeded)) {
 		return cid.Undef, 0, fmt.Errorf("p2p: resolving IPNS name %s: %w", name, err)
 	}
 	return DecodeRecord(raw, name)
